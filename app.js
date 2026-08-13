@@ -17,7 +17,7 @@ const ITEMS = [
 const MAX_ERROR = 98;
 const cfg = window.APP_CONFIG || {};
 const configured = !!(cfg.SUPABASE_URL && cfg.SUPABASE_KEY && !cfg.SUPABASE_URL.includes("YOUR-PROJECT") && !cfg.SUPABASE_KEY.includes("YOUR-PUBLISHABLE"));
-const sb = configured && window.supabase ? window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_KEY) : null;
+const sb = configured && window.supabase ? window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } }) : null;
 const app = document.getElementById("app");
 const toast = document.getElementById("toast");
 const state = { session:null, participant:null, round1:null, round2:null, rankings:ITEMS.map(x=>x.rank) };
@@ -29,6 +29,16 @@ function fmt(n){ return `${Number(n).toFixed(0)}%`; }
 function scoreFor(rankings){ const error=rankings.reduce((s,itemRank,i)=>s+Math.abs(itemRank-(i+1)),0); return {error,score:Math.max(0,100*(1-error/MAX_ERROR))}; }
 function rankFromJson(v){ try { const a=typeof v==="string"?JSON.parse(v):v; return Array.isArray(a)?a.map(Number):[]; } catch { return []; } }
 function isAnonymousUser(user){ return !!user?.is_anonymous || user?.app_metadata?.is_anonymous === true; }
+async function getAuthSession(){
+  if(!sb) return null;
+  const {data,error}=await sb.auth.getSession();
+  if(error) throw error;
+  return data?.session || null;
+}
+async function getAuthUser(){
+  const session=await getAuthSession();
+  return session?.user || null;
+}
 function userError(e){
   const m=e?.message||String(e||"Unknown error");
   if(/Invalid login credentials/i.test(m)) return "Sign-in failed. Check your email and password.";
@@ -90,22 +100,21 @@ function renderFinalResults(){
   document.getElementById("revealBtn").onclick=()=>{ const box=document.getElementById("reveal"); box.style.display="block"; box.innerHTML=`<div class="notice">Expert benchmark and explanations for the debrief.</div>`+ITEMS.map(x=>`<div class="reveal-item"><div class="reveal-rank">RANK ${x.rank}</div><h3>${esc(x.name)}</h3><p>${esc(x.explanation)}</p></div>`).join(""); document.getElementById("revealBtn").style.display="none"; };
 }
 
-async function adminLogin(){ const email=document.getElementById("adminEmail").value.trim(),password=document.getElementById("adminPassword").value; if(!email||!password) throw new Error("Enter your email and password."); const {data,error}=await sb.auth.signInWithPassword({email,password}); if(error) throw error; if(isAnonymousUser(data.user)) throw new Error("This is an anonymous participant session. Please sign in with the facilitator email and password."); await renderAdminRoute(); }
+async function adminLogin(){ const email=document.getElementById("adminEmail").value.trim(),password=document.getElementById("adminPassword").value; if(!email||!password) throw new Error("Enter your email and password."); const {data,error}=await sb.auth.signInWithPassword({email,password}); if(error) throw error; if(!data?.session) throw new Error("Sign-in completed but no authentication session was created. Check your Supabase Email provider settings and email confirmation settings."); if(isAnonymousUser(data.user)) throw new Error("This is an anonymous participant session. Please sign in with the facilitator email and password."); await renderAdminRoute(); }
 async function adminSignup(){
   const email=document.getElementById("adminEmail").value.trim(),password=document.getElementById("adminPassword").value;
   if(!email||!password) throw new Error("Enter an email and password."); if(password.length<6) throw new Error("Password must be at least 6 characters.");
   const btn=document.getElementById("signupBtn"); btn.disabled=true; btn.textContent="CREATING…";
-  try{ const {data,error}=await sb.auth.signUp({email,password}); if(error) throw error; if(data.session) { toastMsg("Account created and signed in.","success"); await renderAdminRoute(); } else { toastMsg("Account created. Check your email to confirm the account, then return here and Sign In.","success"); } } finally { btn.disabled=false; btn.textContent="CREATE ACCOUNT"; }
+  try{ const {data,error}=await sb.auth.signUp({email,password}); if(error) throw error; if(data?.session) { toastMsg("Account created and signed in.","success"); await renderAdminRoute(); } else { toastMsg("Account created. Check your email to confirm the account, then return here and Sign In.","success"); } } finally { btn.disabled=false; btn.textContent="CREATE ACCOUNT"; }
 }
 async function adminReset(){ const email=document.getElementById("adminEmail").value.trim(); if(!email) throw new Error("Enter your facilitator email first."); const {error}=await sb.auth.resetPasswordForEmail(email,{redirectTo:location.origin+location.pathname+"#admin"}); if(error) throw error; toastMsg("Password reset email sent.","success"); }
 function renderAdmin(){
   app.innerHTML=`<section class="card content-card auth-card"><div class="eyebrow">Facilitator</div><h2>Sign in</h2><p class="lead" style="margin:8px 0 20px;max-width:none">Create and control Lost at Sea sessions.</p><div class="field"><label>Email</label><input id="adminEmail" type="email" autocomplete="email" placeholder="you@example.com"></div><div class="field" style="margin-top:12px"><label>Password</label><input id="adminPassword" type="password" autocomplete="current-password" placeholder="Minimum 6 characters"></div><div class="actions"><button class="btn btn-primary" id="loginBtn">SIGN IN</button><button class="btn btn-secondary" id="signupBtn">CREATE ACCOUNT</button></div><button class="link-btn" id="resetBtn">Forgot password?</button><div class="notice warning">If email confirmation is enabled in Supabase, check your email after creating the account before signing in.</div></section>`;
   document.getElementById("loginBtn").onclick=()=>adminLogin().catch(e=>toastMsg(userError(e))); document.getElementById("signupBtn").onclick=()=>adminSignup().catch(e=>toastMsg(userError(e))); document.getElementById("resetBtn").onclick=()=>adminReset().catch(e=>toastMsg(userError(e)));
 }
-async function createAdminSession(){ const name=document.getElementById("sessionName").value.trim()||"Lost at Sea — Leadership Challenge"; const {data:{user}}=await sb.auth.getUser(); if(!user||isAnonymousUser(user)) throw new Error("Please sign in with your facilitator account."); let code; for(let i=0;i<10;i++){code=Math.random().toString(36).slice(2,8).toUpperCase();const {data}=await sb.from("sessions").select("id").eq("code",code).maybeSingle();if(!data)break;} const {data,error}=await sb.from("sessions").insert({owner_id:user.id,name,code,status:"round1"}).select().single(); if(error) throw error; adminSession=data; await loadAdminData(); renderAdminDashboard(); }
+async function createAdminSession(){ const name=document.getElementById("sessionName").value.trim()||"Lost at Sea — Leadership Challenge"; const user=await getAuthUser(); if(!user||isAnonymousUser(user)) { await renderAdmin(); throw new Error("Your facilitator session has expired. Please sign in again."); } let code; for(let i=0;i<10;i++){code=Math.random().toString(36).slice(2,8).toUpperCase();const {data}=await sb.from("sessions").select("id").eq("code",code).maybeSingle();if(!data)break;} const {data,error}=await sb.from("sessions").insert({owner_id:user.id,name,code,status:"round1"}).select().single(); if(error) throw error; adminSession=data; await loadAdminData(); renderAdminDashboard(); }
 async function renderAdminHome(){
-  const {data:{user},error}=await sb.auth.getUser();
-  if(error) throw error;
+  const user=await getAuthUser();
   if(!user || isAnonymousUser(user)) return renderAdmin();
   const {data:sessions,error:se}=await sb.from("sessions").select("*").eq("owner_id",user.id).order("created_at",{ascending:false});
   if(se) throw se;
@@ -134,7 +143,9 @@ function renderAdminDashboard(){
   document.getElementById("sessionHistory").onclick=()=>renderAdminHome().catch(e=>toastMsg(userError(e)));document.getElementById("newSession").onclick=()=>renderAdminHome().catch(e=>toastMsg(userError(e)));document.getElementById("open1").onclick=()=>setAdminStatus("round1").catch(e=>toastMsg(userError(e)));document.getElementById("open2").onclick=()=>setAdminStatus("round2").catch(e=>toastMsg(userError(e)));document.getElementById("showResults").onclick=()=>setAdminStatus("results").catch(e=>toastMsg(userError(e)));document.getElementById("closeSession").onclick=()=>{if(confirm("Close this session? Participants will no longer be able to join."))setAdminStatus("closed").catch(e=>toastMsg(userError(e)));};document.getElementById("refresh").onclick=()=>refreshAdminSession().catch(e=>toastMsg(userError(e)));document.getElementById("logout").onclick=()=>sb.auth.signOut().then(renderAdmin);
 }
 async function loadAdminSessions(){
-  const {data,error}=await sb.from("sessions").select("*").eq("owner_id",adminSession?.owner_id || (await sb.auth.getUser()).data.user.id).order("created_at",{ascending:false});
+  const user=await getAuthUser();
+  if(!user) return [];
+  const {data,error}=await sb.from("sessions").select("*").eq("owner_id",adminSession?.owner_id || user.id).order("created_at",{ascending:false});
   if(error) throw error;
   return data || [];
 }
@@ -154,12 +165,22 @@ async function openAdminSession(id){
 }
 async function renderAdminRoute(){
   if(!sb)return renderConfigMessage();
-  const {data:{user},error}=await sb.auth.getUser();
-  if(error)throw error;
-  if(!user)return renderAdmin();
-  if(isAnonymousUser(user)){await sb.auth.signOut();return renderAdmin();}
+  // getUser() can throw AuthSessionMissingError when there is no active browser session.
+  // Use getSession() first so a normal signed-out state simply shows the login screen.
+  const session=await getAuthSession();
+  const user=session?.user || null;
+  if(!user) return renderAdmin();
+  if(isAnonymousUser(user)){ await sb.auth.signOut(); return renderAdmin(); }
   adminSession=null;
   return renderAdminHome();
 }
 async function route(){ if(location.hash.startsWith("#admin"))return renderAdminRoute().catch(e=>{console.error(e);toastMsg(userError(e));}); const params=new URLSearchParams(location.hash.split("?")[1]||""); if(!sb)return renderConfigMessage();renderJoin();if(params.get("session"))document.getElementById("sessionCode").value=params.get("session"); }
-window.addEventListener("hashchange",route); route();
+window.addEventListener("hashchange",route);
+if(sb){
+  sb.auth.onAuthStateChange((event, session)=>{
+    if(location.hash.startsWith("#admin") && ["SIGNED_IN","SIGNED_OUT","TOKEN_REFRESHED"].includes(event)){
+      setTimeout(()=>renderAdminRoute().catch(e=>{console.error(e);toastMsg(userError(e));}),0);
+    }
+  });
+}
+route();
