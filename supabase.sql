@@ -1,6 +1,7 @@
--- LOST AT SEA - Supabase setup
--- Run this entire script in Supabase SQL Editor.
--- Then enable Anonymous Sign-Ins and Email/Password in Authentication > Providers.
+-- LOST AT SEA V2 — Supabase setup
+-- Run this whole script in Supabase SQL Editor.
+-- Then enable Authentication > Providers > Email and Anonymous Sign-Ins.
+-- For the simplest facilitator setup, you may turn OFF Confirm email while testing.
 
 create extension if not exists pgcrypto;
 
@@ -17,7 +18,7 @@ create table if not exists public.participants (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
   session_id uuid not null references public.sessions(id) on delete cascade,
-  display_name text not null,
+  display_name text not null check (char_length(display_name) between 1 and 40),
   created_at timestamptz not null default now(),
   unique(user_id, session_id)
 );
@@ -27,8 +28,8 @@ create table if not exists public.responses (
   participant_id uuid not null references public.participants(id) on delete cascade,
   round integer not null check (round in (1,2)),
   rankings jsonb not null,
-  total_error integer not null check (total_error >= 0 and total_error <= 98),
-  score numeric(5,2) not null check (score >= 0 and score <= 100),
+  total_error integer not null check (total_error between 0 and 98),
+  score numeric(5,2) not null check (score between 0 and 100),
   submitted_at timestamptz not null default now(),
   unique(participant_id, round)
 );
@@ -41,51 +42,71 @@ alter table public.sessions enable row level security;
 alter table public.participants enable row level security;
 alter table public.responses enable row level security;
 
--- Sessions: logged-in facilitators can create their own sessions.
+-- Remove older policies if this script is being run over V1.
 drop policy if exists "owners create sessions" on public.sessions;
-create policy "owners create sessions"
+drop policy if exists "owners manage sessions" on public.sessions;
+drop policy if exists "owners update sessions" on public.sessions;
+drop policy if exists "authenticated users can find sessions" on public.sessions;
+drop policy if exists "participants create self" on public.participants;
+drop policy if exists "participants read self" on public.participants;
+drop policy if exists "owners read participants" on public.participants;
+drop policy if exists "participants write own responses" on public.responses;
+drop policy if exists "participants update own responses" on public.responses;
+drop policy if exists "participants read own responses" on public.responses;
+drop policy if exists "owners read responses" on public.responses;
+
+-- FACILITATORS: non-anonymous authenticated users only.
+create policy "facilitators create sessions"
 on public.sessions for insert
 to authenticated
-with check (owner_id = auth.uid() and coalesce((auth.jwt()->>'is_anonymous')::boolean, false) = false);
+with check (
+  owner_id = auth.uid()
+  and coalesce((auth.jwt()->>'is_anonymous')::boolean, false) = false
+);
 
--- Facilitators can read/update their own sessions.
-drop policy if exists "owners manage sessions" on public.sessions;
-create policy "owners manage sessions"
+create policy "facilitators read own sessions"
 on public.sessions for select
 to authenticated
-using (owner_id = auth.uid() and coalesce((auth.jwt()->>'is_anonymous')::boolean, false) = false);
+using (
+  owner_id = auth.uid()
+  and coalesce((auth.jwt()->>'is_anonymous')::boolean, false) = false
+);
 
-drop policy if exists "owners update sessions" on public.sessions;
-create policy "owners update sessions"
+create policy "facilitators update own sessions"
 on public.sessions for update
 to authenticated
-using (owner_id = auth.uid() and coalesce((auth.jwt()->>'is_anonymous')::boolean, false) = false)
-with check (owner_id = auth.uid() and coalesce((auth.jwt()->>'is_anonymous')::boolean, false) = false);
+using (
+  owner_id = auth.uid()
+  and coalesce((auth.jwt()->>'is_anonymous')::boolean, false) = false
+)
+with check (
+  owner_id = auth.uid()
+  and coalesce((auth.jwt()->>'is_anonymous')::boolean, false) = false
+);
 
--- Participants need to find an active session by code.
--- This intentionally exposes only session metadata, not responses.
-drop policy if exists "authenticated users can find sessions" on public.sessions;
-create policy "authenticated users can find sessions"
+-- PARTICIPANTS can discover active sessions by code. This exposes session metadata,
+-- not participant names or responses.
+create policy "participants find active sessions"
 on public.sessions for select
 to authenticated
 using (status <> 'closed');
 
--- Participants can create their own participant row.
-drop policy if exists "participants create self" on public.participants;
-create policy "participants create self"
+-- PARTICIPANTS: anonymous users can create/read only their own participant row.
+create policy "anonymous participants create self"
 on public.participants for insert
 to authenticated
-with check (user_id = auth.uid() and coalesce((auth.jwt()->>'is_anonymous')::boolean, false) = true);
+with check (
+  user_id = auth.uid()
+  and coalesce((auth.jwt()->>'is_anonymous')::boolean, false) = true
+);
 
-drop policy if exists "participants read self" on public.participants;
 create policy "participants read self"
 on public.participants for select
 to authenticated
 using (user_id = auth.uid());
 
--- Facilitators can read participants in sessions they own.
-drop policy if exists "owners read participants" on public.participants;
-create policy "owners read participants"
+-- FACILITATORS can see participants belonging to their own sessions.
+create policy "facilitators read participants"
 on public.participants for select
 to authenticated
 using (
@@ -97,39 +118,45 @@ using (
   )
 );
 
--- Responses: participant can insert/update their own.
-drop policy if exists "participants write own responses" on public.responses;
-create policy "participants write own responses"
+-- PARTICIPANT RESPONSES.
+-- Round 1 is writable only while session is in round1.
+-- Round 2 is writable only while session is in round2.
+create policy "participants insert own responses"
 on public.responses for insert
 to authenticated
 with check (
   exists (
-    select 1 from public.participants p
+    select 1
+    from public.participants p
+    join public.sessions s on s.id = p.session_id
     where p.id = responses.participant_id
       and p.user_id = auth.uid()
+      and s.status = case when responses.round = 1 then 'round1' when responses.round = 2 then 'round2' end
   )
 );
 
-drop policy if exists "participants update own responses" on public.responses;
 create policy "participants update own responses"
 on public.responses for update
 to authenticated
 using (
   exists (
-    select 1 from public.participants p
+    select 1
+    from public.participants p
     where p.id = responses.participant_id
       and p.user_id = auth.uid()
   )
 )
 with check (
   exists (
-    select 1 from public.participants p
+    select 1
+    from public.participants p
+    join public.sessions s on s.id = p.session_id
     where p.id = responses.participant_id
       and p.user_id = auth.uid()
+      and s.status = case when responses.round = 1 then 'round1' when responses.round = 2 then 'round2' end
   )
 );
 
-drop policy if exists "participants read own responses" on public.responses;
 create policy "participants read own responses"
 on public.responses for select
 to authenticated
@@ -141,9 +168,8 @@ using (
   )
 );
 
--- Facilitators can read responses belonging to their sessions.
-drop policy if exists "owners read responses" on public.responses;
-create policy "owners read responses"
+-- FACILITATORS can read responses in their own sessions.
+create policy "facilitators read responses"
 on public.responses for select
 to authenticated
 using (

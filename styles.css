@@ -119,3 +119,14 @@ footer { display:flex; justify-content:space-between; gap:20px; padding:20px 28p
   .rank-item { padding:13px 10px; }
   footer { padding:16px; flex-direction:column; }
 }
+
+.auth-card{max-width:600px;margin:50px auto}
+.admin-home{max-width:720px;margin:50px auto}
+.setup-steps{display:grid;gap:10px;margin:20px 0;padding:18px;border:1px solid rgba(127,127,127,.18);border-radius:14px;background:rgba(127,127,127,.05)}
+.setup-steps b{display:inline-block;width:24px}
+.link-btn{background:none;border:0;padding:10px 0;margin-top:2px;text-decoration:underline;cursor:pointer;font:inherit}
+.btn:disabled{opacity:.55;cursor:not-allowed}
+.notice.success{border-color:rgba(40,160,90,.35)}
+.notice.error{border-color:rgba(200,50,50,.35)}
+.inline{display:inline-block}
+.code{font-size:18px;letter-spacing:.12em}
