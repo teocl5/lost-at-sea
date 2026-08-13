@@ -28,6 +28,7 @@ function toastMsg(msg, type=""){ toast.textContent=msg; toast.className=`toast s
 function fmt(n){ return `${Number(n).toFixed(0)}%`; }
 function scoreFor(rankings){ const error=rankings.reduce((s,itemRank,i)=>s+Math.abs(itemRank-(i+1)),0); return {error,score:Math.max(0,100*(1-error/MAX_ERROR))}; }
 function rankFromJson(v){ try { const a=typeof v==="string"?JSON.parse(v):v; return Array.isArray(a)?a.map(Number):[]; } catch { return []; } }
+function shuffleRanks(values){ const a=[...values]; for(let i=a.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; }
 function isAnonymousUser(user){ return !!user?.is_anonymous || user?.app_metadata?.is_anonymous === true; }
 async function getAuthSession(){
   if(!sb) return null;
@@ -67,30 +68,52 @@ async function ensureAnon(){
 }
 async function getSessionByCode(code){ const {data,error}=await sb.from("sessions").select("id,name,code,status,created_at").eq("code",code.toUpperCase()).maybeSingle(); if(error) throw error; return data; }
 function renderJoin(error=""){
-  app.innerHTML=`<section class="hero"><div class="hero-card"><div class="eyebrow">Decision Challenge</div><h1>STRANDED<br>AT SEA</h1><p class="lead">You have 14 items. Rank them from <strong>most important</strong> to <strong>least important</strong> based on what you believe will maximise your chances of survival.</p><div class="card content-card"><div class="join-grid"><div class="field"><label>Session code</label><input id="sessionCode" maxlength="6" placeholder="ABC123" autocomplete="off"></div><div class="field"><label>Your name / team</label><input id="displayName" maxlength="40" placeholder="e.g. Team 1"></div></div>${error?`<div class="notice error">${esc(error)}</div>`:""}<div class="actions center"><button class="btn btn-primary" id="joinBtn">JOIN CHALLENGE</button></div><div class="notice warning">Use a phone or tablet. You can change the order until you submit.</div></div></div></section>`;
+  let saved=null;
+  try{ saved=JSON.parse(localStorage.getItem("lostAtSeaLastSession")||"null"); }catch{}
+  app.innerHTML=`<section class="hero"><div class="hero-card"><div class="eyebrow">Decision Challenge</div><h1>STRANDED<br>AT SEA</h1><p class="lead">You have 14 items. Rank them from <strong>most important</strong> to <strong>least important</strong> based on what you believe will maximise your chances of survival.</p><div class="card content-card"><div class="join-grid"><div class="field"><label>Session code</label><input id="sessionCode" maxlength="6" placeholder="ABC123" autocomplete="off" value="${esc(saved?.code||"")}"></div><div class="field"><label>Your name / team</label><input id="displayName" maxlength="40" placeholder="e.g. Team 1" autocomplete="name" value="${esc(saved?.name||"")}"></div></div>${error?`<div class="notice error">${esc(error)}</div>`:""}<div class="actions center"><button class="btn btn-primary" id="joinBtn">JOIN CHALLENGE</button>${saved?.code?`<button class="btn btn-secondary" id="returnBtn">VIEW MY RESULTS</button>`:""}</div><div class="notice warning">Use a phone or tablet. You can return later with the same browser and session code to view your final results.</div></div></div></section>`;
   document.getElementById("joinBtn").onclick=joinSession;
+  if(saved?.code) document.getElementById("returnBtn").onclick=async()=>{ document.getElementById("joinBtn").disabled=true; document.getElementById("returnBtn").disabled=true; try{ await joinSession(); }finally{ document.getElementById("joinBtn").disabled=false; document.getElementById("returnBtn").disabled=false; } };
 }
 async function joinSession(){
   if(!sb) return renderConfigMessage();
   const code=document.getElementById("sessionCode").value.trim().toUpperCase(), name=document.getElementById("displayName").value.trim();
-  if(code.length!==6||!name) return toastMsg("Enter the 6-character session code and your name/team.");
+  if(code.length!==6) return toastMsg("Enter the 6-character session code.");
   const btn=document.getElementById("joinBtn"); btn.disabled=true; btn.textContent="JOINING…";
   try{
     const user=await ensureAnon(), session=await getSessionByCode(code);
     if(!session) throw new Error("Session not found. Check the code.");
-    if(session.status==="closed") throw new Error("This session is closed.");
-    const {data:existing,error:e1}=await sb.from("participants").select("*").eq("session_id",session.id).eq("user_id",user.id).maybeSingle(); if(e1) throw e1;
+    // Existing participants may return to a Results or Closed session to view their results.
+    const {data:existing,error:e1}=await sb.from("participants").select("*").eq("session_id",session.id).eq("user_id",user.id).maybeSingle();
+    if(e1) throw e1;
+    if(session.status==="closed" && !existing) throw new Error("This session is closed. Only participants who previously joined can return to view their results.");
+    if(!existing && !name) return toastMsg("Enter your name/team for your first visit to this session.");
     let participant=existing;
     if(!participant){ const {data,error}=await sb.from("participants").insert({session_id:session.id,user_id:user.id,display_name:name}).select().single(); if(error) throw error; participant=data; }
+    localStorage.setItem("lostAtSeaLastSession", JSON.stringify({code:session.code,name:participant.display_name}));
     state.session=session; state.participant=participant; await loadOwnResponses(); renderParticipant();
   }catch(e){ console.error(e); toastMsg(userError(e)); btn.disabled=false; btn.textContent="JOIN CHALLENGE"; }
 }
 async function loadOwnResponses(){ const {data,error}=await sb.from("responses").select("*").eq("participant_id",state.participant.id).order("round"); if(error) throw error; state.round1=data?.find(x=>x.round===1)||null; state.round2=data?.find(x=>x.round===2)||null; }
-function renderParticipant(){ if(state.session.status==="results") return renderFinalResults(); if(state.session.status==="round2" && state.round1 && !state.round2) return renderRanking(2); if(!state.round1) return renderRanking(1); return renderWaiting(); }
-function renderWaiting(){ app.innerHTML=`<section class="hero"><div class="hero-card"><div class="eyebrow">Round 1 complete</div><h2>Your decision is recorded.</h2><div class="card score-card"><div class="score">—</div><div class="score-label">Score hidden until the final reveal</div></div><p class="lead">Discuss your decisions with your team. The facilitator will open Round 2 when ready.</p><button class="btn btn-secondary" id="refreshBtn">CHECK FOR ROUND 2</button></div></section>`; document.getElementById("refreshBtn").onclick=refreshParticipantSession; }
+function renderParticipant(){
+  // Once Round 2 exists, participants can always view their final results, including after the facilitator closes the session.
+  if(state.round2) return renderFinalResults();
+  if(state.session.status==="round2" && state.round1) return renderRanking(2);
+  if(!state.round1) return renderRanking(1);
+  return renderWaiting();
+}
+function renderWaiting(){
+  const closed=state.session.status==="closed";
+  const r1=state.round1;
+  const order=r1?rankFromJson(r1.rankings):[];
+  const rankedItems=order.map((rank,i)=>{const item=ITEMS.find(x=>x.rank===rank);return `<div class="rank-row"><div class="rank-number">${i+1}</div><div class="rank-item"><strong>${esc(item?.name||"")}</strong></div></div>`;}).join("");
+  app.innerHTML=`<section class="hero"><div class="hero-card"><div class="eyebrow">Round 1 complete</div><h2>${closed?"Session ended.":"Your Round 1 ranking"}</h2><p class="lead">Your selections have been recorded. Here is the ranking you submitted for Round 1.</p><div class="card content-card" style="margin-top:18px"><div class="eyebrow">Your selection</div><div class="ranking-list submitted-ranking">${rankedItems}</div></div><div class="card score-card" style="margin-top:18px"><div class="score">—</div><div class="score-label">Score hidden until the final reveal</div></div><p class="lead">${closed?"This session has been closed. If you completed Round 2, return to the session to view your final results.":"Discuss your decisions with your team. The facilitator will open Round 2 when ready."}</p>${closed?"":`<button class="btn btn-secondary" id="refreshBtn">CHECK FOR ROUND 2</button>`}</div></section>`;
+  if(!closed) document.getElementById("refreshBtn").onclick=refreshParticipantSession;
+}
 function renderRanking(round){
-  const previous=round===2&&state.round1?rankFromJson(state.round1.rankings):ITEMS.map(x=>x.rank); state.rankings=previous;
-  app.innerHTML=`<div class="progress"><span><strong>ROUND ${round}</strong> / 2</span><span>14 ITEMS</span></div><section class="card content-card"><div class="eyebrow">Priority ranking</div><h2>${round===1?"What matters most for survival?":"Reconsider your priorities."}</h2><p class="lead" style="margin:8px 0 0;max-width:none">${round===1?"Drag the items into order from most important (1) to least important (14).":"Challenge your first assumptions. Re-rank all 14 items after your discussion."}</p><ul id="rankList" class="rank-list"></ul><div class="actions"><button class="btn btn-primary" id="submitBtn">SUBMIT ROUND ${round}</button></div></section>`;
+  // Round 1 starts from a randomized order so the expert ranking is never revealed by the default list.
+  // Round 2 intentionally starts from the participant's Round 1 ranking so they can reconsider and adjust it.
+  const previous=round===2&&state.round1?rankFromJson(state.round1.rankings):shuffleRanks(ITEMS.map(x=>x.rank)); state.rankings=previous;
+  app.innerHTML=`<div class="progress"><span><strong>ROUND ${round}</strong> / 2</span><span>14 ITEMS</span></div><section class="card content-card"><div class="eyebrow">Priority ranking</div><h2>${round===1?"What matters most for survival?":"Reconsider your priorities."}</h2><p class="lead" style="margin:8px 0 0;max-width:none">${round===1?"The starting order is randomized. Drag the items into order from most important (1) to least important (14).":"Challenge your first assumptions. Re-rank all 14 items after your discussion."}</p><ul id="rankList" class="rank-list"></ul><div class="actions"><button class="btn btn-primary" id="submitBtn">SUBMIT ROUND ${round}</button></div></section>`;
   const list=document.getElementById("rankList"); previous.forEach(id=>{ const item=ITEMS.find(x=>x.rank===id); list.insertAdjacentHTML("beforeend",`<li class="rank-item" data-id="${item.rank}"><span class="rank-num">?</span><div><div class="item-name">${esc(item.name)}</div><div class="item-sub">Drag to change priority</div></div><span class="drag">⋮⋮</span></li>`); });
   new Sortable(list,{animation:150,ghostClass:"sortable-ghost",chosenClass:"sortable-chosen",onEnd:refreshRanks}); refreshRanks(); document.getElementById("submitBtn").onclick=()=>submitRound(round);
 }
