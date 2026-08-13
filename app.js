@@ -103,15 +103,63 @@ function renderAdmin(){
   document.getElementById("loginBtn").onclick=()=>adminLogin().catch(e=>toastMsg(userError(e))); document.getElementById("signupBtn").onclick=()=>adminSignup().catch(e=>toastMsg(userError(e))); document.getElementById("resetBtn").onclick=()=>adminReset().catch(e=>toastMsg(userError(e)));
 }
 async function createAdminSession(){ const name=document.getElementById("sessionName").value.trim()||"Lost at Sea — Leadership Challenge"; const {data:{user}}=await sb.auth.getUser(); if(!user||isAnonymousUser(user)) throw new Error("Please sign in with your facilitator account."); let code; for(let i=0;i<10;i++){code=Math.random().toString(36).slice(2,8).toUpperCase();const {data}=await sb.from("sessions").select("id").eq("code",code).maybeSingle();if(!data)break;} const {data,error}=await sb.from("sessions").insert({owner_id:user.id,name,code,status:"round1"}).select().single(); if(error) throw error; adminSession=data; await loadAdminData(); renderAdminDashboard(); }
-function renderAdminHome(){ app.innerHTML=`<section class="card content-card admin-home"><div class="admin-header"><div><div class="eyebrow">Facilitator</div><h2>Create a session</h2></div><button class="btn btn-secondary" id="logout">SIGN OUT</button></div><div class="field"><label>Session name</label><input id="sessionName" value="Lost at Sea — Leadership Challenge"></div><div class="actions"><button class="btn btn-primary" id="createSession">CREATE SESSION</button></div></section>`; document.getElementById("createSession").onclick=()=>createAdminSession().catch(e=>toastMsg(userError(e))); document.getElementById("logout").onclick=()=>sb.auth.signOut().then(renderAdmin); }
+async function renderAdminHome(){
+  const {data:{user},error}=await sb.auth.getUser();
+  if(error) throw error;
+  if(!user || isAnonymousUser(user)) return renderAdmin();
+  const {data:sessions,error:se}=await sb.from("sessions").select("*").eq("owner_id",user.id).order("created_at",{ascending:false});
+  if(se) throw se;
+  const rows=(sessions||[]).map(s=>`<tr>
+    <td><strong>${esc(s.name)}</strong><div class="muted">${sessionDate(s.created_at)}</div></td>
+    <td><span class="status status-${esc(s.status)}">${sessionStatusLabel(s.status)}</span></td>
+    <td><strong class="code small-code">${esc(s.code)}</strong></td>
+    <td><button class="btn btn-secondary btn-small" data-open-session="${s.id}">OPEN</button></td>
+  </tr>`).join("");
+  app.innerHTML=`<section class="card content-card admin-home">
+    <div class="admin-header"><div><div class="eyebrow">Facilitator</div><h2>Lost at Sea — Sessions</h2><p class="lead" style="margin:6px 0 0;max-width:none">Create a new exercise session or reopen a previous session to review its results.</p></div><button class="btn btn-secondary" id="logout">SIGN OUT</button></div>
+    <div class="new-session-panel"><div><h3>Start a new session</h3><p class="muted">Each session gets its own code and participant QR link.</p></div><div class="field compact-field"><label>Session name</label><input id="sessionName" value="Lost at Sea — Leadership Challenge"></div><button class="btn btn-primary" id="createSession">CREATE SESSION</button></div>
+    <div class="section-heading"><div><h3>My sessions</h3><p class="muted">${sessions?.length||0} session${(sessions?.length||0)===1?"":"s"} found</p></div></div>
+    ${sessions?.length?`<div class="table-wrap"><table><thead><tr><th>Session</th><th>Status</th><th>Code</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`:`<div class="empty-state"><div class="empty-icon">＋</div><h3>No sessions yet</h3><p>Create your first Lost at Sea session above.</p></div>`}
+  </section>`;
+  document.getElementById("createSession").onclick=()=>createAdminSession().catch(e=>toastMsg(userError(e)));
+  document.getElementById("logout").onclick=()=>sb.auth.signOut().then(renderAdmin);
+  document.querySelectorAll("[data-open-session]").forEach(btn=>btn.onclick=()=>openAdminSession(btn.dataset.openSession).catch(e=>toastMsg(userError(e))));
+}
 async function loadAdminData(){ if(!adminSession)return; const {data:p,error:pe}=await sb.from("participants").select("*").eq("session_id",adminSession.id); if(pe)throw pe;adminParticipants=p||[]; if(!adminParticipants.length){adminResponses=[];return;} const ids=adminParticipants.map(x=>x.id); const {data:r,error:re}=await sb.from("responses").select("*").in("participant_id",ids);if(re)throw re;adminResponses=r||[]; }
 async function refreshAdminSession(){ const {data,error}=await sb.from("sessions").select("*").eq("id",adminSession.id).single();if(error)throw error;adminSession=data;await loadAdminData();renderAdminDashboard(); }
 async function setAdminStatus(status){ const {data,error}=await sb.from("sessions").update({status}).eq("id",adminSession.id).select().single();if(error)throw error;adminSession=data;renderAdminDashboard(); }
 function renderAdminDashboard(){
   const r1=adminResponses.filter(r=>r.round===1),r2=adminResponses.filter(r=>r.round===2),avg=a=>a.length?a.reduce((s,x)=>s+Number(x.score),0)/a.length:0,avg1=avg(r1),avg2=avg(r2),delta=avg2-avg1,joinUrl=location.origin+location.pathname+"#join?session="+adminSession.code;
-  app.innerHTML=`<div class="admin-header"><div><div class="eyebrow">Facilitator dashboard</div><h2>${esc(adminSession.name)}</h2><div class="notice inline">Session code: <strong class="code">${adminSession.code}</strong></div></div><button class="btn btn-secondary" id="logout">SIGN OUT</button></div><div class="admin-grid"><div class="stat"><div class="l">Participants</div><div class="v">${adminParticipants.length}</div></div><div class="stat"><div class="l">Round 1 avg</div><div class="v">${r1.length?fmt(avg1):"—"}</div></div><div class="stat"><div class="l">Round 2 avg</div><div class="v">${r2.length?fmt(avg2):"—"}</div></div><div class="stat"><div class="l">Learning gain</div><div class="v">${r1.length&&r2.length?(delta>=0?"+":"")+delta.toFixed(0)+" pp":"—"}</div></div></div><section class="card content-card"><h3>Control session</h3><p class="lead" style="margin:5px 0 12px;max-width:none">Current status: <strong>${esc(adminSession.status)}</strong></p><div class="admin-actions"><button class="btn btn-primary" id="open1">OPEN ROUND 1</button><button class="btn btn-primary" id="open2">OPEN ROUND 2</button><button class="btn btn-primary" id="showResults">SHOW RESULTS</button><button class="btn btn-danger" id="closeSession">CLOSE SESSION</button><button class="btn btn-secondary" id="refresh">REFRESH</button></div><div class="notice" style="margin-top:16px;word-break:break-all">Participant URL: <strong>${esc(joinUrl)}</strong></div><div class="qr"><img alt="QR code" src="https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(joinUrl)}"></div></section><section class="card content-card" style="margin-top:18px"><h3>Participant results</h3><div class="table-wrap"><table><thead><tr><th>Participant</th><th>Round 1</th><th>Round 2</th><th>Gain</th></tr></thead><tbody>${adminParticipants.map(p=>{const a=r1.find(x=>x.participant_id===p.id),b=r2.find(x=>x.participant_id===p.id),d=a&&b?Number(b.score)-Number(a.score):null;return `<tr><td><strong>${esc(p.display_name)}</strong></td><td>${a?fmt(a.score):"—"}</td><td>${b?fmt(b.score):"—"}</td><td class="${d===null?"neutral":d>=0?"good":"bad"}">${d===null?"—":(d>=0?"+":"")+d.toFixed(0)+" pp"}</td></tr>`;}).join("")}</tbody></table></div></section>`;
-  document.getElementById("open1").onclick=()=>setAdminStatus("round1").catch(e=>toastMsg(userError(e)));document.getElementById("open2").onclick=()=>setAdminStatus("round2").catch(e=>toastMsg(userError(e)));document.getElementById("showResults").onclick=()=>setAdminStatus("results").catch(e=>toastMsg(userError(e)));document.getElementById("closeSession").onclick=()=>{if(confirm("Close this session? Participants will no longer be able to join."))setAdminStatus("closed").catch(e=>toastMsg(userError(e)));};document.getElementById("refresh").onclick=()=>refreshAdminSession().catch(e=>toastMsg(userError(e)));document.getElementById("logout").onclick=()=>sb.auth.signOut().then(renderAdmin);
+  app.innerHTML=`<div class="admin-header"><div><div class="eyebrow">Facilitator dashboard</div><h2>${esc(adminSession.name)}</h2><div class="notice inline">Session code: <strong class="code">${adminSession.code}</strong></div></div><div class="actions"><button class="btn btn-secondary" id="sessionHistory">SESSIONS</button><button class="btn btn-primary" id="newSession">NEW SESSION</button><button class="btn btn-secondary" id="logout">SIGN OUT</button></div></div><div class="admin-grid"><div class="stat"><div class="l">Participants</div><div class="v">${adminParticipants.length}</div></div><div class="stat"><div class="l">Round 1 avg</div><div class="v">${r1.length?fmt(avg1):"—"}</div></div><div class="stat"><div class="l">Round 2 avg</div><div class="v">${r2.length?fmt(avg2):"—"}</div></div><div class="stat"><div class="l">Learning gain</div><div class="v">${r1.length&&r2.length?(delta>=0?"+":"")+delta.toFixed(0)+" pp":"—"}</div></div></div><section class="card content-card"><h3>Control session</h3><p class="lead" style="margin:5px 0 12px;max-width:none">Current status: <strong>${esc(adminSession.status)}</strong></p><div class="admin-actions"><button class="btn btn-primary" id="open1">OPEN ROUND 1</button><button class="btn btn-primary" id="open2">OPEN ROUND 2</button><button class="btn btn-primary" id="showResults">SHOW RESULTS</button><button class="btn btn-danger" id="closeSession">CLOSE SESSION</button><button class="btn btn-secondary" id="refresh">REFRESH</button></div><div class="notice" style="margin-top:16px;word-break:break-all">Participant URL: <strong>${esc(joinUrl)}</strong></div><div class="qr"><img alt="QR code" src="https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(joinUrl)}"></div></section><section class="card content-card" style="margin-top:18px"><h3>Participant results</h3><div class="table-wrap"><table><thead><tr><th>Participant</th><th>Round 1</th><th>Round 2</th><th>Gain</th></tr></thead><tbody>${adminParticipants.map(p=>{const a=r1.find(x=>x.participant_id===p.id),b=r2.find(x=>x.participant_id===p.id),d=a&&b?Number(b.score)-Number(a.score):null;return `<tr><td><strong>${esc(p.display_name)}</strong></td><td>${a?fmt(a.score):"—"}</td><td>${b?fmt(b.score):"—"}</td><td class="${d===null?"neutral":d>=0?"good":"bad"}">${d===null?"—":(d>=0?"+":"")+d.toFixed(0)+" pp"}</td></tr>`;}).join("")}</tbody></table></div></section>`;
+  document.getElementById("sessionHistory").onclick=()=>renderAdminHome().catch(e=>toastMsg(userError(e)));document.getElementById("newSession").onclick=()=>renderAdminHome().catch(e=>toastMsg(userError(e)));document.getElementById("open1").onclick=()=>setAdminStatus("round1").catch(e=>toastMsg(userError(e)));document.getElementById("open2").onclick=()=>setAdminStatus("round2").catch(e=>toastMsg(userError(e)));document.getElementById("showResults").onclick=()=>setAdminStatus("results").catch(e=>toastMsg(userError(e)));document.getElementById("closeSession").onclick=()=>{if(confirm("Close this session? Participants will no longer be able to join."))setAdminStatus("closed").catch(e=>toastMsg(userError(e)));};document.getElementById("refresh").onclick=()=>refreshAdminSession().catch(e=>toastMsg(userError(e)));document.getElementById("logout").onclick=()=>sb.auth.signOut().then(renderAdmin);
 }
-async function renderAdminRoute(){ if(!sb)return renderConfigMessage(); const {data:{user},error}=await sb.auth.getUser();if(error)throw error;if(!user)return renderAdmin();if(isAnonymousUser(user)){await sb.auth.signOut();return renderAdmin();}const {data,error:e}=await sb.from("sessions").select("*").eq("owner_id",user.id).order("created_at",{ascending:false}).limit(1);if(e)throw e;if(!data?.length)return renderAdminHome();adminSession=data[0];await loadAdminData();renderAdminDashboard(); }
+async function loadAdminSessions(){
+  const {data,error}=await sb.from("sessions").select("*").eq("owner_id",adminSession?.owner_id || (await sb.auth.getUser()).data.user.id).order("created_at",{ascending:false});
+  if(error) throw error;
+  return data || [];
+}
+function sessionStatusLabel(status){
+  return ({round1:"Round 1",round2:"Round 2",results:"Results",closed:"Closed"}[status]||status);
+}
+function sessionDate(iso){
+  try { return new Date(iso).toLocaleString(undefined,{year:"numeric",month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"}); }
+  catch { return iso; }
+}
+async function openAdminSession(id){
+  const {data,error}=await sb.from("sessions").select("*").eq("id",id).single();
+  if(error) throw error;
+  adminSession=data;
+  await loadAdminData();
+  renderAdminDashboard();
+}
+async function renderAdminRoute(){
+  if(!sb)return renderConfigMessage();
+  const {data:{user},error}=await sb.auth.getUser();
+  if(error)throw error;
+  if(!user)return renderAdmin();
+  if(isAnonymousUser(user)){await sb.auth.signOut();return renderAdmin();}
+  adminSession=null;
+  return renderAdminHome();
+}
 async function route(){ if(location.hash.startsWith("#admin"))return renderAdminRoute().catch(e=>{console.error(e);toastMsg(userError(e));}); const params=new URLSearchParams(location.hash.split("?")[1]||""); if(!sb)return renderConfigMessage();renderJoin();if(params.get("session"))document.getElementById("sessionCode").value=params.get("session"); }
 window.addEventListener("hashchange",route); route();
